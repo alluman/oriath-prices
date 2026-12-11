@@ -2,6 +2,7 @@
 #   출처: GGG 공식 공개 API (https://web.poecdn.com/api/currency-exchange/poe2/<시각>, 인증 없음, 한 시간 단위)
 #   지난 결과는 Pages 공개 주소에서 읽어 이어 받는다. 새 시간이 없으면 올리지 않는다.
 #   필요한 Secret: CX_UA  ("OAuth oriathdb/1.0.0 (contact: 본인 이메일)" — GGG 요구 형식)
+#   한 작업(job) 안에서 받기 → 올리기까지 한다
 name: prices
 on:
   schedule:
@@ -19,11 +20,12 @@ concurrency:
   group: prices
   cancel-in-progress: false
 jobs:
-  collect:
+  collect-deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    outputs:
-      changed: ${{ steps.check.outputs.changed }}
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -33,20 +35,20 @@ jobs:
         run: node scripts/cx/collect.mjs --out site --pages "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}" --max "${{ github.event.inputs.max || '72' }}"
         env:
           CX_UA: ${{ secrets.CX_UA }}
-      - id: check
+      - name: 올릴 것 확인
+        id: check
         run: |
-          if [ -f site/poe2/latest.json ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; cp public/index.html site/; touch site/.nojekyll; else echo "changed=false" >> "$GITHUB_OUTPUT"; fi
-      - if: steps.check.outputs.changed == 'true'
+          ls -R site 2>/dev/null | head -20 || true
+          if [ -f site/poe2/latest.json ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; cp public/index.html site/; touch site/.nojekyll; else echo "changed=false" >> "$GITHUB_OUTPUT"; echo "새 기록 없음 → 올리지 않음"; fi
+      - name: Pages 준비
+        if: steps.check.outputs.changed == 'true'
+        uses: actions/configure-pages@v5
+      - name: Pages 파일 묶기
+        if: steps.check.outputs.changed == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
-  deploy:
-    needs: collect
-    if: needs.collect.outputs.changed == 'true'
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
+      - name: Pages 올리기
+        id: deployment
+        if: steps.check.outputs.changed == 'true'
         uses: actions/deploy-pages@v4
