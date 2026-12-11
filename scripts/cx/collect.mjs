@@ -73,7 +73,7 @@ async function fetchHour(t) {
   for (let attempt = 0; attempt < 5; attempt++) {
     const r = await fetch(`${API}/${t}`, { headers: { 'user-agent': ua, accept: 'application/json' } });
     if (r.status === 429) { const wait = Number(r.headers.get('retry-after') ?? 60); console.log(`  제한(429): ${wait}초 기다림`); await sleep(wait * 1000); continue; }
-    if (r.status === 404) return { next_change_id: t, markets: [] };
+    if (r.status === 404) { console.log(`  ${t}: 404 (이 시각 기록 없음)`); return { next_change_id: t, markets: [], missing: true }; }
     if (!r.ok) throw new Error(`API ${t}: ${r.status}`);
     // 호출 제한 헤더: 남은 여유가 적으면 천천히
     const state = r.headers.get('x-rate-limit-ip-state') ?? '';
@@ -175,6 +175,7 @@ function trimPairs(doc, now) {
 const store = await storage();
 const state = (await store.get('poe2/state.json')) ?? {};
 let t = Number(state.next ?? args.start ?? Math.floor(Date.now() / 1000 / HOUR) * HOUR - 7 * DAY);
+console.log(`시작 시각 ${new Date(t * 1000).toISOString()} (${state.next ? '지난 결과에서 이어서' : '처음'})`);
 const histories = new Map(), pairDocs = new Map();
 const histOf = async league => {
   if (!histories.has(league)) histories.set(league, (await store.get(`poe2/history/${slug(league)}.json`)) ?? { league, hourly: {}, daily: {} });
@@ -187,9 +188,16 @@ const pairsOf = async league => {
 let done = 0, lastHour = state.lastHour ?? null;
 const t0 = Date.now();
 while (done < MAX_HOURS) {
-  const data = await fetchHour(t);
+  let data = await fetchHour(t);
+  // 처음 시작 시각에 기록이 없으면(보관 기간 밖 등) 시각 없이 불러 가장 오래된 기록부터 시작
+  if (data.missing && !done && !state.next && !args.src) {
+    console.log('  시작 시각 기록이 없어 가장 오래된 기록부터 찾습니다');
+    const r = await fetch(API, { headers: { 'user-agent': process.env.CX_UA, accept: 'application/json' } });
+    console.log(`  시각 없이: ${r.status}`);
+    if (r.ok) { const first = await r.json(); const ft = Number(first.next_change_id); console.log(`  가장 오래된 다음 시각: ${ft ? new Date(ft * 1000).toISOString() : '?'}`); if (ft && ft > t) { t = Math.max(ft - HOUR, t); data = await fetchHour(t); } }
+  }
   const next = Number(data.next_change_id ?? t);
-  if (next === t) break; // 아직 다음 시간이 안 나옴
+  if (next === t) { console.log(`  ${new Date(t * 1000).toISOString().slice(0, 13)}시: 다음 시각 없음 (next_change_id=${data.next_change_id ?? '없음'}, 시장 ${data.markets?.length ?? 0})`); break; } // 아직 다음 시간이 안 나옴
   const grouped = groupPairs(data.markets ?? []);
   for (const [league, pairs] of grouped) {
     addHour(await histOf(league), t, ratesFromPairs(pairs));
